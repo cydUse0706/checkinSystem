@@ -59,6 +59,7 @@ const PATHS: Record<IconName, ReactNode> = {
     </>
   ),
   hide: <path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.3A9.6 9.6 0 0 1 12 5c7 0 10 7 10 7a17 17 0 0 1-2.4 3.3M6.3 6.3A17 17 0 0 0 2 12s3 7 10 7a9.6 9.6 0 0 0 4-.9" />,
+  logout: <path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10" />,
 };
 
 export function Icon({ name, className = "size-5" }: { name: IconName; className?: string }) {

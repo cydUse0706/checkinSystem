@@ -7,6 +7,7 @@ import {
   ConfirmDialog,
   HabitDialog,
   MakeupDialog,
+  PasswordDialog,
   TagDeleteDialog,
   TagDialog,
   SmallIconButton,
@@ -39,14 +40,22 @@ type DialogState =
   | { kind: "tagDelete"; tagId: string }
   | { kind: "makeup"; habitId: number }
   | { kind: "confirm"; action: "hide" | "delete"; habitId: number }
+  | { kind: "password" }
   | null;
 
-export default function Dashboard() {
+export default function Dashboard({
+  user,
+  onLogout,
+  onChangePassword,
+}: {
+  user: { username: string; email: string };
+  onLogout: () => void;
+  onChangePassword: (current: string, next: string) => boolean;
+}) {
   const initial = useMemo(() => seedState(), []);
   const [tags, setTags] = useState<Tag[]>(initial.tags);
   const [habits, setHabits] = useState<Habit[]>(initial.habits);
   const [hidden, setHidden] = useState<Habit[]>(initial.hidden);
-  const [loggedIn, setLoggedIn] = useState(true);
   const [view, setView] = useState<"dashboard" | "hidden">("dashboard");
   const [activeTag, setActiveTag] = useState("all");
   const [filter, setFilter] = useState<Filter>("pending");
@@ -240,15 +249,13 @@ export default function Dashboard() {
     setDialog({ kind: "habit", mode: "add" });
   }
 
-  if (!loggedIn) return <AuthScreen onSuccess={() => setLoggedIn(true)} />;
-
   const takenNames = [...habits, ...hidden].map((habit) => ({ id: habit.id, name: habit.name }));
   const activeHabit =
     dialog && "habitId" in dialog && dialog.habitId ? findHabit(dialog.habitId) : undefined;
   const activeTagModel = dialog?.kind === "tagDelete" ? tags.find((tag) => tag.id === dialog.tagId) : undefined;
 
   return (
-    <div className="min-h-screen lg:grid lg:grid-cols-[220px_minmax(0,1fr)]">
+    <div className="min-h-screen lg:grid lg:grid-cols-[256px_minmax(0,1fr)]">
       <aside className="border-b border-rule bg-sidebar px-[18px] py-3.5 lg:sticky lg:top-0 lg:h-screen lg:flex lg:flex-col lg:border-b-0 lg:border-r lg:px-[18px] lg:pb-5 lg:pt-7">
         <div className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight">
           <span className="grid size-[30px] place-items-center rounded-[10px] bg-accent text-white lg:size-[34px]">
@@ -348,21 +355,37 @@ export default function Dashboard() {
           </button>
         </nav>
 
-        <div className="relative mt-auto hidden pt-4 lg:block">
-          <button
-            type="button"
-            onClick={() => setLoggedIn(false)}
-            className="flex w-full items-center gap-2.5 rounded-[10px] p-2.5 text-left hover:bg-surface"
-          >
-            <span className="grid size-[34px] place-items-center rounded-full bg-accent-muted text-[13px] font-bold text-accent">
-              林
-            </span>
-            <span className="min-w-0">
-              <span className="block text-sm font-bold">林晓</span>
-              <span className="block max-w-[122px] truncate text-xs text-muted">linxiao@example.com</span>
-            </span>
-          </button>
-          <p className="px-2.5 pt-2 text-[11px] text-muted">点击头像可预览退出登录</p>
+        <div className="mt-auto hidden pt-4 lg:block">
+          <div className="rounded-xl border border-rule bg-surface/70 p-3">
+            <div className="flex items-center gap-2.5">
+              <span className="grid size-9 shrink-0 place-items-center rounded-full bg-accent text-[13px] font-bold text-white">
+                {user.username.slice(0, 1)}
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-bold">{user.username}</span>
+                <span className="block max-w-[168px] truncate text-xs text-muted">{user.email}</span>
+              </span>
+            </div>
+            <div className="mt-2.5 flex items-center border-t border-rule pt-2">
+              <button
+                type="button"
+                onClick={() => setDialog({ kind: "password" })}
+                className="flex flex-1 items-center justify-center gap-1 rounded-md py-1.5 text-xs font-bold text-muted transition-colors hover:bg-hover hover:text-accent"
+              >
+                <Icon name="pen" className="size-3.5" />
+                修改密码
+              </button>
+              <span className="h-3.5 w-px bg-rule" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={onLogout}
+                className="flex flex-1 items-center justify-center gap-1 rounded-md py-1.5 text-xs font-bold text-muted transition-colors hover:bg-danger-soft hover:text-danger"
+              >
+                <Icon name="logout" className="size-3.5" />
+                退出登录
+              </button>
+            </div>
+          </div>
         </div>
       </aside>
 
@@ -614,6 +637,18 @@ export default function Dashboard() {
         />
       )}
 
+      {dialog?.kind === "password" && (
+        <PasswordDialog
+          onClose={() => setDialog(null)}
+          onSubmit={(current, next) => {
+            const changed = onChangePassword(current, next);
+            if (!changed) return "原密码不正确";
+            setDialog(null);
+            return null;
+          }}
+        />
+      )}
+
       <Toast message={toast} />
     </div>
   );
@@ -806,75 +841,5 @@ function MenuButton({
       <Icon name={icon} className="size-4" />
       {label}
     </button>
-  );
-}
-
-function AuthScreen({ onSuccess }: { onSuccess: () => void }) {
-  const [panel, setPanel] = useState<"login" | "register">("login");
-
-  return (
-    <div className="grid min-h-screen place-items-center px-5 py-8">
-      <div className="w-full max-w-[400px]">
-        <div className="mb-7 flex justify-center">
-          <div className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight">
-            <span className="grid size-[34px] place-items-center rounded-[10px] bg-accent text-white">
-              <Icon name="check" className="size-[19px]" />
-            </span>
-            打卡系统
-          </div>
-        </div>
-
-        <div className="rounded-[18px] border border-rule bg-surface p-6 shadow-[0_8px_30px_rgba(24,34,28,0.07)] lg:p-[30px]">
-          {panel === "login" ? (
-            <>
-              <h1 className="text-2xl font-bold">欢迎回来</h1>
-              <p className="mb-6 mt-1.5 text-sm text-muted">登录后继续你的习惯记录</p>
-            </>
-          ) : (
-            <>
-              <h1 className="text-2xl font-bold">创建账号</h1>
-              <p className="mb-6 mt-1.5 text-sm text-muted">从今天开始，记录每一点坚持</p>
-            </>
-          )}
-
-          <form
-            className="grid gap-4"
-            onSubmit={(event) => {
-              event.preventDefault();
-              onSuccess();
-            }}
-          >
-            <label className="grid gap-2">
-              <span className="text-[13px] font-bold">邮箱</span>
-              <input className="h-11 rounded-[9px] border border-rule px-3" type="email" defaultValue="linxiao@example.com" required />
-            </label>
-            <label className="grid gap-2">
-              <span className="text-[13px] font-bold">密码</span>
-              <input className="h-11 rounded-[9px] border border-rule px-3" type="password" defaultValue="password" required />
-            </label>
-            {panel === "register" && (
-              <label className="grid gap-2">
-                <span className="text-[13px] font-bold">确认密码</span>
-                <input className="h-11 rounded-[9px] border border-rule px-3" type="password" required />
-              </label>
-            )}
-            <button type="submit" className={`${btnPrimary} w-full`}>
-              {panel === "login" ? "登录" : "注册并登录"}
-            </button>
-          </form>
-
-          <p className="mt-5 text-center text-sm text-muted">
-            {panel === "login" ? "还没有账号？ " : "已有账号？ "}
-            <button
-              type="button"
-              className="font-bold text-accent"
-              onClick={() => setPanel(panel === "login" ? "register" : "login")}
-            >
-              {panel === "login" ? "创建账号" : "返回登录"}
-            </button>
-          </p>
-        </div>
-      </div>
-    </div>
   );
 }
