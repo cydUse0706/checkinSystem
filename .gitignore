@@ -5,3 +5,19 @@ out/
 .env
 .env.*
 !.env.example
+
+# 构建与类型缓存
+*.tsbuildinfo
+.eslintcache
+
+# 工具/测试产物
+.trae-html-share-packages/
+.screenshots/
+coverage/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
