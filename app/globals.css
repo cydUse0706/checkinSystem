@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #f4f6f3;
+  --color-surface: #ffffff;
+  --color-ink: #18221c;
+  --color-muted: #66736b;
+  --color-rule: #e1e7e2;
+  --color-accent: #287457;
+  --color-accent-hover: #205f47;
+  --color-accent-soft: #f2f8f4;
+  --color-accent-muted: #e8f2ec;
+  --color-warn: #d9a13b;
+  --color-danger: #c84d47;
+  --color-danger-soft: #fff3f1;
+  --color-sidebar: #eef1ed;
+  --color-hover: #f6f8f6;
+  --font-sans: var(--font-instrument), "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+button,
+input,
+select {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-accent-muted);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+  }
+}
