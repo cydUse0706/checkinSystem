@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { Icon } from "./icons";
 import {
   btnDanger,
   btnPrimary,
@@ -439,6 +438,100 @@ export function MakeupDialog({
           完成
         </button>
       </div>
+    </Modal>
+  );
+}
+
+export function PasswordDialog({
+  onClose,
+  onSubmit,
+}: {
+  onClose: () => void;
+  onSubmit: (current: string, next: string) => string | null;
+}) {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState("");
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!current) {
+      setError("请输入原密码");
+      return;
+    }
+    if (next.length < 6) {
+      setError("新密码至少 6 位");
+      return;
+    }
+    if (next === current) {
+      setError("新密码不能与原密码相同");
+      return;
+    }
+    if (next !== confirm) {
+      setError("两次输入的新密码不一致");
+      return;
+    }
+    const result = onSubmit(current, next);
+    if (result) setError(result);
+  }
+
+  return (
+    <Modal title="修改密码" onClose={onClose}>
+      <form onSubmit={submit} className="grid gap-4">
+        <label className="grid gap-2">
+          <span className={fieldLabel}>原密码</span>
+          <input
+            className={fieldInput}
+            type="password"
+            value={current}
+            autoComplete="current-password"
+            onChange={(event) => {
+              setCurrent(event.target.value);
+              setError("");
+            }}
+            autoFocus
+          />
+        </label>
+        <label className="grid gap-2">
+          <span className={fieldLabel}>新密码</span>
+          <input
+            className={fieldInput}
+            type="password"
+            value={next}
+            autoComplete="new-password"
+            placeholder="至少 6 位"
+            onChange={(event) => {
+              setNext(event.target.value);
+              setError("");
+            }}
+          />
+        </label>
+        <label className="grid gap-2">
+          <span className={fieldLabel}>确认新密码</span>
+          <input
+            className={fieldInput}
+            type="password"
+            value={confirm}
+            autoComplete="new-password"
+            onChange={(event) => {
+              setConfirm(event.target.value);
+              setError("");
+            }}
+          />
+        </label>
+        <span className={error ? "text-xs text-danger" : "text-xs text-muted"}>
+          {error || "修改成功后需要重新登录；Mock 阶段原密码默认为 password"}
+        </span>
+        <div className="mt-1 flex justify-end gap-2.5">
+          <button type="button" className={btnSecondary} onClick={onClose}>
+            取消
+          </button>
+          <button type="submit" className={btnPrimary}>
+            确认修改
+          </button>
+        </div>
+      </form>
     </Modal>
   );
 }

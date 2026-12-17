@@ -17,7 +17,8 @@ export type IconName =
   | "calendar"
   | "chevron"
   | "tag"
-  | "hide";
+  | "hide"
+  | "logout";
 
 export type Tag = { id: string; name: string };
 
