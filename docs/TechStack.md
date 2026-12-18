@@ -55,7 +55,7 @@
 | 重发间隔与有效期 | Authentication → Rate Limits（60 秒重发冷却）、OTP 过期时间（设为 10 分钟，注册与找回共用同一值） |
 | QQ 邮箱 SMTP 开关与授权码 | QQ 邮箱 → 设置 → 账号 |
 
-SMTP 参数：主机 `smtp.qq.com`，端口 `465`（SSL），用户名与发件人均为完整 QQ 邮箱，密码填授权码（非登录密码）。代码仓库只保存 `NEXT_PUBLIC_SUPABASE_URL` 与匿名 key，授权码只存 Supabase 后台。
+SMTP 参数：主机 `smtp.qq.com`，端口 `465`（SSL），用户名与发件人均为完整 QQ 邮箱，密码填授权码（非登录密码）。代码仓库只保存 `NEXT_PUBLIC_SUPABASE_URL` 与 publishable key（`NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`），授权码只存 Supabase 后台。
 
 **密码相关**：
 
@@ -65,7 +65,7 @@ SMTP 参数：主机 `smtp.qq.com`，端口 `465`（SSL），用户名与发件�
 
 **分阶段**：
 
-1. **Mock 阶段（当前）**：注册页与忘记密码页做完整界面与交互，获取验证码按钮只做 60 秒重发冷却，验证码使用固定值 `123456` 通过校验，不真实发信；修改密码校验原密码为固定 Mock 值。
-2. **接入阶段**：创建 Supabase 项目，配置上述 SMTP 与模板，用 `signUp` / `resetPasswordForEmail` / `verifyOtp` / `updateUser` 替换 Mock 逻辑，其余界面不变。
+1. **Mock 阶段（已完成）**：注册页与忘记密码页做完整界面与交互，获取验证码按钮只做 60 秒重发冷却，验证码使用固定值 `123456` 通过校验，不真实发信；修改密码校验原密码为固定 Mock 值。
+2. **接入阶段（当前）**：已接入 Supabase Auth，注册 / 登录 / 找回密码 / 修改密码分别使用 `signUp`、`verifyOtp`、`signInWithPassword`、`resetPasswordForEmail`、`updateUser`，其余界面不变。后台需保持 OTP 长度为 6 位、有效期 600 秒（10 分钟）、重发间隔 60 秒。
 
 **已知限制**：QQ 个人免费邮箱有每日发信量上限，且发往非 QQ 域容易进垃圾箱；自用与小范围够用，后续可换免费额度更大的 SMTP 服务，前端代码无需改动。用户名在 MVP 阶段存于用户元数据，不做唯一性校验。

@@ -35,7 +35,7 @@ export function HabitDialog({
   habit?: Habit;
   tags: Tag[];
   lockedTagId: string | null;
-  takenNames: { id: number; name: string }[];
+  takenNames: { id: string; name: string }[];
   onClose: () => void;
   onSubmit: (data: { name: string; target: number; tagId: string | null }) => void;
 }) {
@@ -447,14 +447,15 @@ export function PasswordDialog({
   onSubmit,
 }: {
   onClose: () => void;
-  onSubmit: (current: string, next: string) => string | null;
+  onSubmit: (current: string, next: string) => Promise<string | null> | string | null;
 }) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
 
-  function submit(event: FormEvent) {
+  async function submit(event: FormEvent) {
     event.preventDefault();
     if (!current) {
       setError("请输入原密码");
@@ -472,7 +473,9 @@ export function PasswordDialog({
       setError("两次输入的新密码不一致");
       return;
     }
-    const result = onSubmit(current, next);
+    setPending(true);
+    const result = await onSubmit(current, next);
+    setPending(false);
     if (result) setError(result);
   }
 
@@ -521,14 +524,14 @@ export function PasswordDialog({
           />
         </label>
         <span className={error ? "text-xs text-danger" : "text-xs text-muted"}>
-          {error || "修改成功后需要重新登录；Mock 阶段原密码默认为 password"}
+          {error || "修改成功后需要重新登录"}
         </span>
         <div className="mt-1 flex justify-end gap-2.5">
           <button type="button" className={btnSecondary} onClick={onClose}>
             取消
           </button>
-          <button type="submit" className={btnPrimary}>
-            确认修改
+          <button type="submit" className={btnPrimary} disabled={pending}>
+            {pending ? "修改中…" : "确认修改"}
           </button>
         </div>
       </form>

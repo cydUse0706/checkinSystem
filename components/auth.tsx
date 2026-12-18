@@ -4,22 +4,18 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Icon } from "./icons";
 import { btnPrimary, btnSecondary, fieldInput, fieldLabel } from "./ui";
+import { supabase } from "@/lib/supabase";
 
-const MOCK_CODE = "123456";
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 type Panel = "login" | "register" | "forgot";
 
 export default function AuthScreen({
   notice,
-  onLogin,
-  onRegister,
-  onResetPassword,
+  onNotice,
 }: {
   notice?: string | null;
-  onLogin: (email: string) => void;
-  onRegister: (data: { username: string; email: string; password: string }) => void;
-  onResetPassword: (password: string) => void;
+  onNotice?: (message: string) => void;
 }) {
   const [panel, setPanel] = useState<Panel>("login");
   const [banner, setBanner] = useState<string | null>(notice ?? null);
@@ -29,6 +25,9 @@ export default function AuthScreen({
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [codeSent, setCodeSent] = useState(false);
+  const bannerText = banner ?? notice;
 
   function switchPanel(next: Panel) {
     setPanel(next);
@@ -37,15 +36,56 @@ export default function AuthScreen({
     setCode("");
     setPassword("");
     setConfirm("");
+    setCodeSent(false);
   }
 
-  function submit(event: FormEvent) {
+  // 注册：signUp 发送 6 位验证码邮件；找回：resetPasswordForEmail 发送恢复验证码
+  async function sendCode(): Promise<string | null> {
+    const client = supabase;
+    const trimmedEmail = email.trim();
+    if (!EMAIL_PATTERN.test(trimmedEmail)) return "请输入有效的邮箱地址";
+    if (!client) return "Supabase 未配置，请先填写 .env.local";
+
+    if (panel === "register") {
+      if (!username.trim()) return "请先填写用户名";
+      if (password.length < 6) return "请先设置至少 6 位密码";
+      if (password !== confirm) return "两次输入的密码不一致";
+
+      const { data, error: signUpError } = await client.auth.signUp({
+        email: trimmedEmail,
+        password,
+        options: { data: { username: username.trim() } },
+      });
+      if (signUpError) {
+        return signUpError.code === "user_already_exists"
+          ? "该邮箱已注册，请直接登录"
+          : "验证码发送失败，请稍后重试";
+      }
+      // 邮箱已注册时 Supabase 返回空 identities，不重复发信
+      if (data.user?.identities?.length === 0) return "该邮箱已注册，请直接登录";
+      // 关闭邮箱确认时会直接返回会话，页面随之进入看板
+      setCodeSent(true);
+      return null;
+    }
+
+    const { error: resetError } = await client.auth.resetPasswordForEmail(trimmedEmail);
+    if (resetError) return "验证码发送失败，请稍后重试";
+    setCodeSent(true);
+    return null;
+  }
+
+  async function submit(event: FormEvent) {
     event.preventDefault();
     setBanner(null);
+    const client = supabase;
     const trimmedEmail = email.trim();
 
     if (!EMAIL_PATTERN.test(trimmedEmail)) {
       setError("请输入有效的邮箱地址");
+      return;
+    }
+    if (!client) {
+      setError("Supabase 未配置，请先填写 .env.local");
       return;
     }
 
@@ -55,12 +95,22 @@ export default function AuthScreen({
         return;
       }
       setError("");
-      onLogin(trimmedEmail);
+      setBusy(true);
+      const { error: signInError } = await client.auth.signInWithPassword({
+        email: trimmedEmail,
+        password,
+      });
+      setBusy(false);
+      if (signInError) setError(loginError(signInError.code));
       return;
     }
 
-    if (code !== MOCK_CODE) {
-      setError("验证码错误或已过期，Mock 阶段请输入 123456");
+    if (!codeSent) {
+      setError("请先获取邮箱验证码");
+      return;
+    }
+    if (code.length !== 6) {
+      setError("请输入 6 位邮箱验证码");
       return;
     }
     if (password.length < 6) {
@@ -78,14 +128,40 @@ export default function AuthScreen({
         return;
       }
       setError("");
-      onRegister({ username: username.trim(), email: trimmedEmail, password });
+      setBusy(true);
+      const { error: verifyError } = await client.auth.verifyOtp({
+        email: trimmedEmail,
+        token: code,
+        type: "signup",
+      });
+      setBusy(false);
+      if (verifyError) setError("验证码错误或已过期，请重新获取");
       return;
     }
 
     setError("");
-    onResetPassword(password);
+    setBusy(true);
+    const { error: verifyError } = await client.auth.verifyOtp({
+      email: trimmedEmail,
+      token: code,
+      type: "recovery",
+    });
+    if (verifyError) {
+      setBusy(false);
+      setError("验证码错误或已过期，请重新获取");
+      return;
+    }
+    const { error: updateError } = await client.auth.updateUser({ password });
+    await client.auth.signOut();
+    setBusy(false);
+    if (updateError) {
+      setError("密码重置失败，请稍后重试");
+      return;
+    }
     switchPanel("login");
-    setBanner("密码已重置，请使用新密码登录");
+    const message = "密码已重置，请使用新密码登录";
+    setBanner(message);
+    onNotice?.(message);
   }
 
   const title = panel === "login" ? "欢迎回来" : panel === "register" ? "创建账号" : "找回密码";
@@ -112,9 +188,9 @@ export default function AuthScreen({
           <h1 className="text-2xl font-bold">{title}</h1>
           <p className="mb-5 mt-1.5 text-sm text-muted">{subtitle}</p>
 
-          {banner && (
+          {bannerText && (
             <p className="mb-4 rounded-[9px] bg-accent-soft px-3 py-2 text-[13px] text-accent" role="status">
-              {banner}
+              {bannerText}
             </p>
           )}
 
@@ -146,6 +222,7 @@ export default function AuthScreen({
                 placeholder="you@example.com"
                 onChange={(event) => {
                   setEmail(event.target.value);
+                  setCodeSent(false);
                   setError("");
                 }}
               />
@@ -153,13 +230,15 @@ export default function AuthScreen({
 
             {panel !== "login" && (
               <CodeField
+                key={email}
                 email={email}
                 code={code}
                 onCode={(value) => {
                   setCode(value);
                   setError("");
                 }}
-                onInvalidEmail={() => setError("请先输入有效的邮箱地址")}
+                onSend={sendCode}
+                onError={setError}
               />
             )}
 
@@ -208,8 +287,18 @@ export default function AuthScreen({
 
             {error && <p className="text-xs text-danger">{error}</p>}
 
-            <button type="submit" className={`${btnPrimary} w-full`}>
-              {panel === "login" ? "登录" : panel === "register" ? "注册并登录" : "重置密码"}
+            <button type="submit" className={`${btnPrimary} w-full`} disabled={busy}>
+              {busy
+                ? panel === "login"
+                  ? "登录中…"
+                  : panel === "register"
+                    ? "验证中…"
+                    : "提交中…"
+                : panel === "login"
+                  ? "登录"
+                  : panel === "register"
+                    ? "注册并登录"
+                    : "重置密码"}
             </button>
           </form>
 
@@ -230,12 +319,6 @@ export default function AuthScreen({
               </>
             )}
           </p>
-
-          {panel === "login" && (
-            <p className="mt-3 text-center text-[11px] text-muted">
-              Mock 阶段：邮箱与密码格式通过即可登录
-            </p>
-          )}
         </div>
       </div>
     </div>
@@ -246,14 +329,17 @@ function CodeField({
   email,
   code,
   onCode,
-  onInvalidEmail,
+  onSend,
+  onError,
 }: {
   email: string;
   code: string;
   onCode: (value: string) => void;
-  onInvalidEmail: () => void;
+  onSend: () => Promise<string | null>;
+  onError: (message: string) => void;
 }) {
   const [cooldown, setCooldown] = useState(0);
+  const [sending, setSending] = useState(false);
   const [sentTo, setSentTo] = useState("");
 
   useEffect(() => {
@@ -262,13 +348,15 @@ function CodeField({
     return () => window.clearTimeout(timer);
   }, [cooldown]);
 
-  function send() {
-    const trimmed = email.trim();
-    if (!EMAIL_PATTERN.test(trimmed)) {
-      onInvalidEmail();
+  async function send() {
+    setSending(true);
+    const message = await onSend();
+    setSending(false);
+    if (message) {
+      onError(message);
       return;
     }
-    setSentTo(trimmed);
+    setSentTo(email.trim());
     setCooldown(60);
   }
 
@@ -289,16 +377,28 @@ function CodeField({
           type="button"
           className={`${btnSecondary} h-11 shrink-0 whitespace-nowrap px-3 text-[13px]`}
           onClick={send}
-          disabled={cooldown > 0}
+          disabled={sending || cooldown > 0}
         >
-          {cooldown > 0 ? `${cooldown} 秒后重发` : sentTo ? "重新获取" : "获取验证码"}
+          {sending
+            ? "发送中…"
+            : cooldown > 0
+              ? `${cooldown} 秒后重发`
+              : sentTo
+                ? "重新获取"
+                : "获取验证码"}
         </button>
       </div>
       <span className="text-xs text-muted">
         {sentTo
-          ? `验证码已发送至 ${sentTo}，10 分钟内有效（Mock 固定为 ${MOCK_CODE}）`
-          : `Mock 阶段验证码固定为 ${MOCK_CODE}，10 分钟内有效`}
+          ? `验证码已发送至 ${sentTo}，10 分钟内有效`
+          : "6 位数字验证码，10 分钟内有效"}
       </span>
     </div>
   );
+}
+
+function loginError(code?: string) {
+  if (code === "email_not_confirmed") return "邮箱尚未验证，请先完成注册验证";
+  if (code === "invalid_credentials") return "邮箱或密码不正确";
+  return "登录失败，请稍后重试";
 }
