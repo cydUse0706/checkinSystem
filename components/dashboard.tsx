@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "./icons";
 import {
   AssignDialog,
@@ -13,6 +13,8 @@ import {
   SmallIconButton,
 } from "./dialogs";
 import { Toast, btnPrimary, btnSecondary, iconBtn } from "./ui";
+import { createHabit, createTag, describeDbError, fetchWorkspace } from "@/lib/db";
+import { supabase } from "@/lib/supabase";
 import {
   MAX_HIDDEN,
   MAX_TAGS,
@@ -24,7 +26,6 @@ import {
   hasWaiting,
   isComplete,
   recordOf,
-  seedState,
   streakOf,
   totalOf,
   type Habit,
@@ -34,12 +35,12 @@ import {
 type Filter = "all" | "pending" | "done";
 
 type DialogState =
-  | { kind: "habit"; mode: "add" | "edit"; habitId?: number }
+  | { kind: "habit"; mode: "add" | "edit"; habitId?: string }
   | { kind: "tag"; mode: "add" | "edit"; tagId?: string }
-  | { kind: "assign"; habitId: number }
+  | { kind: "assign"; habitId: string }
   | { kind: "tagDelete"; tagId: string }
-  | { kind: "makeup"; habitId: number }
-  | { kind: "confirm"; action: "hide" | "delete"; habitId: number }
+  | { kind: "makeup"; habitId: string }
+  | { kind: "confirm"; action: "hide" | "delete"; habitId: string }
   | { kind: "password" }
   | null;
 
@@ -48,21 +49,42 @@ export default function Dashboard({
   onLogout,
   onChangePassword,
 }: {
-  user: { username: string; email: string };
+  user: { id: string; username: string; email: string };
   onLogout: () => void;
-  onChangePassword: (current: string, next: string) => boolean;
+  onChangePassword: (current: string, next: string) => Promise<string | null>;
 }) {
-  const initial = useMemo(() => seedState(), []);
-  const [tags, setTags] = useState<Tag[]>(initial.tags);
-  const [habits, setHabits] = useState<Habit[]>(initial.habits);
-  const [hidden, setHidden] = useState<Habit[]>(initial.hidden);
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [habits, setHabits] = useState<Habit[]>([]);
+  const [hidden, setHidden] = useState<Habit[]>([]);
+  const [loading, setLoading] = useState(true);
   const [view, setView] = useState<"dashboard" | "hidden">("dashboard");
   const [activeTag, setActiveTag] = useState("all");
   const [filter, setFilter] = useState<Filter>("pending");
   const [tagsCollapsed, setTagsCollapsed] = useState(false);
   const [dialog, setDialog] = useState<DialogState>(null);
-  const [openMenuId, setOpenMenuId] = useState<number | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!supabase) return;
+    let cancelled = false;
+    fetchWorkspace(supabase)
+      .then((workspace) => {
+        if (cancelled) return;
+        setTags(workspace.tags);
+        setHabits(workspace.habits);
+        setHidden(workspace.hidden);
+      })
+      .catch(() => {
+        if (!cancelled) setToast("数据加载失败，请刷新重试");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
@@ -93,13 +115,13 @@ export default function Dashboard({
   const pageTitle =
     activeTag === "all" ? "今天" : activeTag === "none" ? "未分类" : tags.find((tag) => tag.id === activeTag)?.name ?? "今天";
 
-  const findHabit = (id: number) => [...habits, ...hidden].find((habit) => habit.id === id);
+  const findHabit = (id: string) => [...habits, ...hidden].find((habit) => habit.id === id);
 
-  function updateHabit(id: number, updater: (habit: Habit) => Habit) {
+  function updateHabit(id: string, updater: (habit: Habit) => Habit) {
     setHabits((current) => current.map((habit) => (habit.id === id ? updater(habit) : habit)));
   }
 
-  function addCheckin(id: number) {
+  function addCheckin(id: string) {
     const habit = habits.find((item) => item.id === id);
     if (!habit) return;
     const record = recordOf(habit, TODAY);
@@ -109,7 +131,7 @@ export default function Dashboard({
     if (next.count === habit.target) setToast(`「${habit.name}」今日已完成`);
   }
 
-  function cancelCheckin(id: number) {
+  function cancelCheckin(id: string) {
     const habit = habits.find((item) => item.id === id);
     if (!habit) return;
     const record = recordOf(habit, TODAY);
@@ -120,7 +142,7 @@ export default function Dashboard({
     }));
   }
 
-  function makeup(id: number) {
+  function makeup(id: string) {
     const habit = findHabit(id);
     if (!habit) return;
     const record = recordOf(habit, YESTERDAY);
@@ -132,7 +154,7 @@ export default function Dashboard({
     setToast(next.count === habit.target ? "昨天已补满，连续记录已更新" : "已补签 1 次");
   }
 
-  function submitHabit(data: { name: string; target: number; tagId: string | null }) {
+  async function submitHabit(data: { name: string; target: number; tagId: string | null }) {
     if (dialog?.kind !== "habit") return;
     if (dialog.mode === "edit" && dialog.habitId) {
       const id = dialog.habitId;
@@ -146,33 +168,37 @@ export default function Dashboard({
       );
       setToast("习惯已更新");
     } else {
-      setHabits((current) => [
-        ...current,
-        {
-          id: Date.now(),
-          name: data.name,
-          target: data.target,
-          tagId: data.tagId,
-          icon: "leaf",
-          days: { [dateKey(TODAY)]: { count: 0, makeup: 0 } },
-        },
-      ]);
-      setToast("习惯已创建");
+      if (!supabase) return;
+      try {
+        const created = await createHabit(supabase, user.id, data);
+        setHabits((current) => [...current, created]);
+        setToast("习惯已创建");
+      } catch (error) {
+        setToast(describeDbError(error));
+        return;
+      }
     }
     setDialog(null);
     setView("dashboard");
   }
 
-  function submitTag(name: string) {
+  async function submitTag(name: string) {
     if (dialog?.kind !== "tag") return;
     if (dialog.mode === "edit" && dialog.tagId) {
       setTags((current) => current.map((tag) => (tag.id === dialog.tagId ? { ...tag, name } : tag)));
       setToast("标签已改名，习惯自动跟随");
-    } else {
-      setTags((current) => [...current, { id: `t${Date.now()}`, name }]);
-      setToast("标签已创建");
+      setDialog(null);
+      return;
     }
-    setDialog(null);
+    if (!supabase) return;
+    try {
+      const tag = await createTag(supabase, user.id, name);
+      setTags((current) => [...current, tag]);
+      setToast("标签已创建");
+      setDialog(null);
+    } catch (error) {
+      setToast(describeDbError(error));
+    }
   }
 
   function confirmTagDelete(mode: "none" | "hide" | "delete") {
@@ -229,7 +255,7 @@ export default function Dashboard({
     setDialog(null);
   }
 
-  function restoreHabit(id: number) {
+  function restoreHabit(id: string) {
     if (habits.length >= MAX_VISIBLE) {
       setToast("未隐藏习惯已达 10 个，暂时无法恢复");
       return;
@@ -253,6 +279,10 @@ export default function Dashboard({
   const activeHabit =
     dialog && "habitId" in dialog && dialog.habitId ? findHabit(dialog.habitId) : undefined;
   const activeTagModel = dialog?.kind === "tagDelete" ? tags.find((tag) => tag.id === dialog.tagId) : undefined;
+
+  if (loading) {
+    return <div className="grid min-h-screen place-items-center text-sm text-muted">正在加载你的数据…</div>;
+  }
 
   return (
     <div className="min-h-screen lg:grid lg:grid-cols-[256px_minmax(0,1fr)]">
@@ -640,9 +670,9 @@ export default function Dashboard({
       {dialog?.kind === "password" && (
         <PasswordDialog
           onClose={() => setDialog(null)}
-          onSubmit={(current, next) => {
-            const changed = onChangePassword(current, next);
-            if (!changed) return "原密码不正确";
+          onSubmit={async (current, next) => {
+            const message = await onChangePassword(current, next);
+            if (message) return message;
             setDialog(null);
             return null;
           }}
