@@ -13,7 +13,21 @@ import {
   SmallIconButton,
 } from "./dialogs";
 import { Toast, btnPrimary, btnSecondary, iconBtn } from "./ui";
-import { createHabit, createTag, describeDbError, fetchWorkspace } from "@/lib/db";
+import {
+  assignHabitTag,
+  cancelCheckIn,
+  checkInHabit,
+  createHabit,
+  createTag,
+  deleteHabit,
+  deleteTag,
+  describeDbError,
+  fetchWorkspace,
+  makeupHabit,
+  setHabitHidden,
+  updateHabit,
+  updateTag,
+} from "@/lib/db";
 import { supabase } from "@/lib/supabase";
 import {
   MAX_HIDDEN,
@@ -33,6 +47,13 @@ import {
 } from "@/lib/mock";
 
 type Filter = "all" | "pending" | "done";
+
+// 乐观更新的临时 id：用模块级自增，避免在组件内调用时间函数
+let tempSeq = 0;
+function nextTempId() {
+  tempSeq += 1;
+  return `temp-${tempSeq}`;
+}
 
 type DialogState =
   | { kind: "habit"; mode: "add" | "edit"; habitId?: string }
@@ -117,123 +138,229 @@ export default function Dashboard({
 
   const findHabit = (id: string) => [...habits, ...hidden].find((habit) => habit.id === id);
 
-  function updateHabit(id: string, updater: (habit: Habit) => Habit) {
+  function updateHabitLocal(id: string, updater: (habit: Habit) => Habit) {
     setHabits((current) => current.map((habit) => (habit.id === id ? updater(habit) : habit)));
   }
 
-  function addCheckin(id: string) {
+  async function addCheckin(id: string) {
+    if (!supabase) return;
+    const client = supabase;
     const habit = habits.find((item) => item.id === id);
-    if (!habit) return;
-    const record = recordOf(habit, TODAY);
-    if (record.count >= habit.target) return;
-    const next = { ...record, count: record.count + 1 };
-    updateHabit(id, (item) => ({ ...item, days: { ...item.days, [dateKey(TODAY)]: next } }));
-    if (next.count === habit.target) setToast(`「${habit.name}」今日已完成`);
+    if (!habit || isComplete(habit, TODAY)) return;
+    if (recordOf(habit, TODAY).count + 1 >= habit.target) setToast(`「${habit.name}」今日已完成`);
+    await commit(
+      () =>
+        updateHabitLocal(id, (item) => {
+          const record = recordOf(item, TODAY);
+          if (record.count >= item.target) return item;
+          return {
+            ...item,
+            days: { ...item.days, [dateKey(TODAY)]: { ...record, count: record.count + 1 } },
+          };
+        }),
+      () => checkInHabit(client, user.id, id, dateKey(TODAY)),
+    );
   }
 
-  function cancelCheckin(id: string) {
+  async function cancelCheckin(id: string) {
+    if (!supabase) return;
+    const client = supabase;
     const habit = habits.find((item) => item.id === id);
     if (!habit) return;
-    const record = recordOf(habit, TODAY);
-    if (record.count === 0) return;
-    updateHabit(id, (item) => ({
-      ...item,
-      days: { ...item.days, [dateKey(TODAY)]: { ...record, count: record.count - 1 } },
-    }));
+    if (recordOf(habit, TODAY).count === 0) return;
+    await commit(
+      () =>
+        updateHabitLocal(id, (item) => {
+          const record = recordOf(item, TODAY);
+          if (record.count === 0) return item;
+          return {
+            ...item,
+            days: { ...item.days, [dateKey(TODAY)]: { ...record, count: record.count - 1 } },
+          };
+        }),
+      async () => {
+        const removed = await cancelCheckIn(client, id, dateKey(TODAY));
+        if (!removed) throw new Error("没有可取消的打卡记录，请刷新后重试");
+      },
+    );
   }
 
-  function makeup(id: string) {
+  async function makeup(id: string) {
+    if (!supabase) return;
+    const client = supabase;
     const habit = findHabit(id);
     if (!habit) return;
     const record = recordOf(habit, YESTERDAY);
     if (record.count >= habit.target) return;
-    const next = { ...record, count: record.count + 1, makeup: record.makeup + 1 };
-    const apply = (item: Habit) => ({ ...item, days: { ...item.days, [dateKey(YESTERDAY)]: next } });
-    setHabits((current) => current.map((item) => (item.id === id ? apply(item) : item)));
-    setHidden((current) => current.map((item) => (item.id === id ? apply(item) : item)));
-    setToast(next.count === habit.target ? "昨天已补满，连续记录已更新" : "已补签 1 次");
+    setToast(
+      record.count + 1 >= habit.target ? "昨天已补满，连续记录已更新" : "已补签 1 次",
+    );
+    await commit(
+      () => {
+        const apply = (item: Habit) => {
+          const current = recordOf(item, YESTERDAY);
+          if (item.id !== id || current.count >= item.target) return item;
+          return {
+            ...item,
+            days: {
+              ...item.days,
+              [dateKey(YESTERDAY)]: {
+                ...current,
+                count: current.count + 1,
+                makeup: current.makeup + 1,
+              },
+            },
+          };
+        };
+        setHabits((current) => current.map(apply));
+        setHidden((current) => current.map(apply));
+      },
+      () => makeupHabit(client, user.id, id, dateKey(YESTERDAY)),
+    );
+  }
+
+  // 乐观更新：先改界面再落库，失败时回滚到操作前的数据并提示
+  async function commit(apply: () => void, request: () => Promise<unknown>): Promise<boolean> {
+    const snapshot = { tags, habits, hidden };
+    apply();
+    try {
+      await request();
+      return true;
+    } catch (error) {
+      setTags(snapshot.tags);
+      setHabits(snapshot.habits);
+      setHidden(snapshot.hidden);
+      setToast(describeDbError(error));
+      return false;
+    }
   }
 
   async function submitHabit(data: { name: string; target: number; tagId: string | null }) {
-    if (dialog?.kind !== "habit") return;
-    if (dialog.mode === "edit" && dialog.habitId) {
-      const id = dialog.habitId;
-      setHabits((current) =>
-        current.map((habit) => {
-          if (habit.id !== id) return habit;
-          const record = recordOf(habit, TODAY);
-          const clamped = { ...record, count: Math.min(record.count, data.target), makeup: Math.min(record.makeup, data.target) };
-          return { ...habit, name: data.name, target: data.target, tagId: data.tagId, days: { ...habit.days, [dateKey(TODAY)]: clamped } };
-        }),
-      );
-      setToast("习惯已更新");
-    } else {
-      if (!supabase) return;
-      try {
-        const created = await createHabit(supabase, user.id, data);
-        setHabits((current) => [...current, created]);
-        setToast("习惯已创建");
-      } catch (error) {
-        setToast(describeDbError(error));
-        return;
-      }
-    }
+    if (dialog?.kind !== "habit" || !supabase) return;
+    const client = supabase;
     setDialog(null);
     setView("dashboard");
+
+    if (dialog.mode === "edit" && dialog.habitId) {
+      const id = dialog.habitId;
+      setToast("习惯已更新");
+      await commit(
+        // 目标次数下调后，今日进度按新目标即时重判
+        () =>
+          setHabits((current) =>
+            current.map((habit) => {
+              if (habit.id !== id) return habit;
+              const record = recordOf(habit, TODAY);
+              const clamped = {
+                ...record,
+                count: Math.min(record.count, data.target),
+                makeup: Math.min(record.makeup, data.target),
+              };
+              return { ...habit, name: data.name, target: data.target, tagId: data.tagId, days: { ...habit.days, [dateKey(TODAY)]: clamped } };
+            }),
+          ),
+        () => updateHabit(client, id, data),
+      );
+      return;
+    }
+
+    const tempId = nextTempId();
+    setToast("习惯已创建");
+    await commit(
+      () => setHabits((current) => [...current, { id: tempId, name: data.name, target: data.target, tagId: data.tagId, days: {} }]),
+      async () => {
+        const created = await createHabit(client, user.id, data);
+        // 用真实 id 替换临时卡片，保留等待期间产生的本地打卡
+        setHabits((current) => current.map((habit) => (habit.id === tempId ? { ...created, days: habit.days } : habit)));
+      },
+    );
   }
 
   async function submitTag(name: string) {
-    if (dialog?.kind !== "tag") return;
+    if (dialog?.kind !== "tag" || !supabase) return;
+    const client = supabase;
+    setDialog(null);
+
     if (dialog.mode === "edit" && dialog.tagId) {
-      setTags((current) => current.map((tag) => (tag.id === dialog.tagId ? { ...tag, name } : tag)));
+      const id = dialog.tagId;
       setToast("标签已改名，习惯自动跟随");
-      setDialog(null);
+      await commit(
+        () => setTags((current) => current.map((tag) => (tag.id === id ? { ...tag, name } : tag))),
+        () => updateTag(client, id, name),
+      );
       return;
     }
-    if (!supabase) return;
-    try {
-      const tag = await createTag(supabase, user.id, name);
-      setTags((current) => [...current, tag]);
-      setToast("标签已创建");
-      setDialog(null);
-    } catch (error) {
-      setToast(describeDbError(error));
-    }
+
+    const tempId = nextTempId();
+    setToast("标签已创建");
+    await commit(
+      () => setTags((current) => [...current, { id: tempId, name }]),
+      async () => {
+        const tag = await createTag(client, user.id, name);
+        setTags((current) => current.map((item) => (item.id === tempId ? tag : item)));
+        setActiveTag((current) => (current === tempId ? tag.id : current));
+      },
+    );
   }
 
-  function confirmTagDelete(mode: "none" | "hide" | "delete") {
-    if (dialog?.kind !== "tagDelete") return;
+  async function confirmTagDelete(mode: "none" | "hide" | "delete") {
+    if (dialog?.kind !== "tagDelete" || !supabase) return;
+    const client = supabase;
     const tagId = dialog.tagId;
     const affected = habits.filter((habit) => habit.tagId === tagId);
+    // 批量隐藏逐条处理，超出已隐藏上限的部分留在看板并转入未分类
+    const room = Math.max(0, MAX_HIDDEN - hidden.length);
+    const toHide = mode === "hide" ? affected.slice(0, room) : [];
+    const hideIds = new Set(toHide.map((habit) => habit.id));
+    const skipped = affected.length - toHide.length;
+    const total = affected.length + hidden.filter((habit) => habit.tagId === tagId).length;
 
-    if (mode === "hide") {
-      const room = Math.max(0, MAX_HIDDEN - hidden.length);
-      const toHide = affected.slice(0, room);
-      const skipped = affected.length - toHide.length;
-      setHabits((current) => current.filter((habit) => !toHide.some((item) => item.id === habit.id)));
-      setHidden((current) => [...current, ...toHide]);
-      setToast(
-        skipped > 0
-          ? `已隐藏 ${toHide.length} 个习惯，${skipped} 个超过上限未处理`
-          : `标签已删除，${toHide.length} 个习惯已隐藏`,
-      );
-    } else if (mode === "delete") {
-      setHabits((current) => current.filter((habit) => habit.tagId !== tagId));
-      setToast(`标签与 ${affected.length} 个习惯已删除，无法恢复`);
-    } else {
-      setHabits((current) =>
-        current.map((habit) => (habit.tagId === tagId ? { ...habit, tagId: null } : habit)),
-      );
-      setToast("标签已删除，习惯转入未分类");
-    }
-
-    setTags((current) => current.filter((tag) => tag.id !== tagId));
-    if (activeTag === tagId) setActiveTag("all");
     setDialog(null);
+    setToast(
+      mode === "delete"
+        ? `标签与 ${total} 个习惯已删除，无法恢复`
+        : mode === "hide"
+          ? skipped > 0
+            ? `已隐藏 ${toHide.length} 个习惯，${skipped} 个超过上限未处理`
+            : toHide.length > 0
+              ? `标签已删除，${toHide.length} 个习惯已隐藏`
+              : "标签已删除，习惯转入未分类"
+          : "标签已删除，习惯转入未分类",
+    );
+
+    await commit(
+      () => {
+        setTags((current) => current.filter((tag) => tag.id !== tagId));
+        if (activeTag === tagId) setActiveTag("all");
+        if (mode === "hide") {
+          setHabits((current) =>
+            current
+              .filter((habit) => !hideIds.has(habit.id))
+              .map((habit) => (habit.tagId === tagId ? { ...habit, tagId: null } : habit)),
+          );
+          setHidden((current) => [
+            ...current.map((habit) => (habit.tagId === tagId ? { ...habit, tagId: null } : habit)),
+            ...toHide.map((habit) => ({ ...habit, tagId: null })),
+          ]);
+        } else if (mode === "delete") {
+          setHabits((current) => current.filter((habit) => habit.tagId !== tagId));
+          setHidden((current) => current.filter((habit) => habit.tagId !== tagId));
+        } else {
+          setHabits((current) =>
+            current.map((habit) => (habit.tagId === tagId ? { ...habit, tagId: null } : habit)),
+          );
+          setHidden((current) =>
+            current.map((habit) => (habit.tagId === tagId ? { ...habit, tagId: null } : habit)),
+          );
+        }
+      },
+      () => deleteTag(client, tagId, mode, toHide.map((habit) => habit.id)),
+    );
   }
 
-  function confirmHabitAction() {
-    if (dialog?.kind !== "confirm") return;
+  async function confirmHabitAction() {
+    if (dialog?.kind !== "confirm" || !supabase) return;
+    const client = supabase;
     const { action, habitId } = dialog;
     if (action === "hide") {
       if (hidden.length >= MAX_HIDDEN) {
@@ -242,29 +369,49 @@ export default function Dashboard({
         return;
       }
       const target = habits.find((habit) => habit.id === habitId);
-      if (target) {
-        setHabits((current) => current.filter((habit) => habit.id !== habitId));
-        setHidden((current) => [...current, target]);
+      if (!target) {
+        setDialog(null);
+        return;
       }
+      setDialog(null);
       setToast("习惯已隐藏，可随时恢复");
+      await commit(
+        () => {
+          setHabits((current) => current.filter((habit) => habit.id !== habitId));
+          setHidden((current) => [...current, target]);
+        },
+        () => setHabitHidden(client, habitId, true),
+      );
     } else {
-      setHabits((current) => current.filter((habit) => habit.id !== habitId));
-      setHidden((current) => current.filter((habit) => habit.id !== habitId));
+      setDialog(null);
       setToast("习惯已删除");
+      await commit(
+        () => {
+          setHabits((current) => current.filter((habit) => habit.id !== habitId));
+          setHidden((current) => current.filter((habit) => habit.id !== habitId));
+        },
+        () => deleteHabit(client, habitId),
+      );
     }
-    setDialog(null);
   }
 
-  function restoreHabit(id: string) {
+  async function restoreHabit(id: string) {
+    if (!supabase) return;
     if (habits.length >= MAX_VISIBLE) {
       setToast("未隐藏习惯已达 10 个，暂时无法恢复");
       return;
     }
+    const client = supabase;
     const target = hidden.find((habit) => habit.id === id);
     if (!target) return;
-    setHidden((current) => current.filter((habit) => habit.id !== id));
-    setHabits((current) => [...current, target]);
     setToast("习惯已恢复");
+    await commit(
+      () => {
+        setHidden((current) => current.filter((habit) => habit.id !== id));
+        setHabits((current) => [...current, target]);
+      },
+      () => setHabitHidden(client, id, false),
+    );
   }
 
   function openAdd() {
@@ -621,10 +768,19 @@ export default function Dashboard({
           tags={tags}
           onClose={() => setDialog(null)}
           onSave={(tagId) => {
+            const client = supabase;
+            if (!client) return;
             const id = activeHabit.id;
-            setHabits((current) => current.map((habit) => (habit.id === id ? { ...habit, tagId } : habit)));
             setDialog(null);
             setToast("标签已更新");
+            void commit(
+              () => {
+                const apply = (habit: Habit) => (habit.id === id ? { ...habit, tagId } : habit);
+                setHabits((current) => current.map(apply));
+                setHidden((current) => current.map(apply));
+              },
+              () => assignHabitTag(client, id, tagId),
+            );
           }}
         />
       )}
@@ -632,7 +788,10 @@ export default function Dashboard({
       {dialog?.kind === "tagDelete" && activeTagModel && (
         <TagDeleteDialog
           tag={activeTagModel}
-          count={habitsOfTag(activeTagModel.id).length}
+          count={
+            habitsOfTag(activeTagModel.id).length +
+            hidden.filter((habit) => habit.tagId === activeTagModel.id).length
+          }
           onClose={() => setDialog(null)}
           onConfirm={confirmTagDelete}
         />
